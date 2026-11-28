@@ -8,6 +8,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from backend.app.agents.discovery import discovery_node
+from backend.app.agents.negotiation import negotiation_node, route_after_negotiation
 from backend.app.agents.parser import parser_node
 from backend.app.state import (
     AgentLog,
@@ -17,7 +18,6 @@ from backend.app.state import (
     HITLDecision,
     MessageType,
     NegotiationInputState,
-    NegotiationPlan,
     ParserInputState,
     ProcurementState,
     PurchaseOrder,
@@ -52,44 +52,6 @@ def request_missing_fields_node(state: ProcurementState) -> dict[str, Any]:
             )
         ],
     }
-
-def negotiation_node(state: NegotiationInputState) -> dict[str, Any]:
-    if not state["vendor_candidates"]:
-        raise ValueError("Negotiation requires at least one vendor candidate.")
-
-    top_vendor = max(
-        state["vendor_candidates"],
-        key=lambda vendor: vendor.historical_reliability_score,
-    )
-    plan = NegotiationPlan(
-        vendor_id=top_vendor.vendor_id,
-        tco_score=0.96,
-        risk_score=0.08,
-        target_price=11000.0,
-        walk_away_price=11800.0,
-        counter_offer_terms={
-            "target_total": 11000.0,
-            "payment_terms": "Net 30",
-            "delivery_days_max": 14,
-        },
-        reasoning="Prefer the most reliable qualified vendor and target a total below budget.",
-    )
-    return {
-        "risk_assessments": [plan],
-        "negotiation_history": [plan],
-        "selected_vendor": top_vendor,
-        "negotiation_round": state["negotiation_round"] + 1,
-        "email_hitl_decision": HITLDecision.PENDING,
-        "current_stage": WorkflowStage.COMMUNICATING,
-        "agent_logs": [
-            _agent_log(
-                "Negotiation Brain",
-                "prepare_negotiation",
-                f"Prepared round {state['negotiation_round'] + 1} terms for {top_vendor.vendor_name}.",
-            )
-        ],
-    }
-
 
 def communication_node(state: CommunicationInputState) -> dict[str, Any]:
     if state["email_hitl_decision"] != HITLDecision.APPROVED:
@@ -362,7 +324,15 @@ def build_procurement_graph(
     )
     builder.add_edge("request_missing_fields", "parser")
     builder.add_edge("discovery", "negotiation")
-    builder.add_edge("negotiation", "communication")
+    builder.add_conditional_edges(
+        "negotiation",
+        route_after_negotiation,
+        {
+            "communication": "communication",
+            "place_order": "place_order",
+            END: END,
+        },
+    )
     builder.add_conditional_edges(
         "communication",
         route_after_communication,
