@@ -8,15 +8,14 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from backend.app.agents.discovery import discovery_node
+from backend.app.agents.communication import communication_node
 from backend.app.agents.negotiation import negotiation_node, route_after_negotiation
 from backend.app.agents.parser import parser_node
 from backend.app.state import (
     AgentLog,
     CommunicationInputState,
     DiscoveryInputState,
-    DraftMessage,
     HITLDecision,
-    MessageType,
     NegotiationInputState,
     ParserInputState,
     ProcurementState,
@@ -24,6 +23,7 @@ from backend.app.state import (
     Quote,
     WorkflowStage,
 )
+from backend.app.tools.email_client import send_email_message
 
 
 def _agent_log(agent_name: str, action: str, details: str) -> AgentLog:
@@ -53,89 +53,6 @@ def request_missing_fields_node(state: ProcurementState) -> dict[str, Any]:
         ],
     }
 
-def communication_node(state: CommunicationInputState) -> dict[str, Any]:
-    if state["email_hitl_decision"] != HITLDecision.APPROVED:
-        vendor = state["selected_vendor"]
-        if vendor is None:
-            raise ValueError("Drafting a vendor email requires a selected vendor.")
-
-        message_type = (
-            MessageType.COUNTER_OFFER
-            if state["message_thread"]
-            else MessageType.RFQ
-        )
-        feedback = state["human_feedback"]
-        feedback_text = f" Please address this feedback: {feedback[-1]}" if feedback else ""
-        message = DraftMessage(
-            message_id=f"message-{len(state['message_thread']) + 1:03d}",
-            vendor_id=vendor.vendor_id,
-            recipient_email=vendor.contact_email,
-            message_type=message_type,
-            subject=(
-                "Counter-offer for industrial sensors"
-                if message_type == MessageType.COUNTER_OFFER
-                else "Request for quote: industrial sensors"
-            ),
-            body=(
-                "Please consider our target total of $11,000 with Net 30 terms."
-                if message_type == MessageType.COUNTER_OFFER
-                else "Please provide your best quote for 50 industrial sensors."
-            )
-            + feedback_text,
-        )
-        return {
-            "draft_email": message,
-            "email_hitl_decision": HITLDecision.PENDING,
-            "current_stage": WorkflowStage.PENDING_EMAIL_APPROVAL,
-            "agent_logs": [
-                _agent_log(
-                    "Communication",
-                    "draft_vendor_email",
-                    f"Drafted {message_type.value} for {vendor.vendor_name}.",
-                )
-            ],
-        }
-
-    vendor = state["selected_vendor"]
-    if vendor is None:
-        raise ValueError("Generating a purchase order requires a selected vendor.")
-
-    requisition = state["requisition"]
-    if requisition is None:
-        raise ValueError("Generating a purchase order requires a requisition.")
-
-    purchase_order = PurchaseOrder(
-        po_number="PO-SMOKE-0001",
-        vendor_id=vendor.vendor_id,
-        vendor_name=vendor.vendor_name,
-        itemized_lines=[
-            {
-                "item_name": requisition.item_name,
-                "quantity": requisition.quantity,
-                "unit_of_measure": requisition.unit_of_measure,
-                "unit_price": 220.0,
-            }
-        ],
-        final_total_amount=11500.0,
-        currency=requisition.currency,
-        agreed_payment_terms="Net 30",
-        expected_delivery_date=datetime.now(timezone.utc)
-        + timedelta(days=vendor.estimated_lead_time_days),
-    )
-    return {
-        "purchase_order": purchase_order,
-        "order_hitl_decision": HITLDecision.PENDING,
-        "current_stage": WorkflowStage.PENDING_ORDER_APPROVAL,
-        "agent_logs": [
-            _agent_log(
-                "Communication",
-                "draft_purchase_order",
-                f"Prepared purchase order {purchase_order.po_number}.",
-            )
-        ],
-    }
-
-
 def send_email_node(state: ProcurementState) -> dict[str, Any]:
     decision = state["email_hitl_decision"]
     if decision == HITLDecision.APPROVED:
@@ -143,28 +60,25 @@ def send_email_node(state: ProcurementState) -> dict[str, Any]:
         if draft is None:
             raise ValueError("Cannot send an email without an approved draft.")
 
-        quote = Quote(
-            quote_id=f"quote-{len(state['quotes']) + 1:03d}",
-            vendor_id=draft.vendor_id,
-            round_number=max(state["negotiation_round"], 1),
-            unit_price=220.0,
-            shipping_cost=300.0,
-            tax_amount=200.0,
-            total_cost=11500.0,
-            payment_terms="Net 30",
-            offered_lead_time_days=14,
-            valid_until=datetime.now(timezone.utc) + timedelta(days=7),
+        dispatch = send_email_message(
+            to_email=draft.recipient_email,
+            subject=draft.subject,
+            body=draft.body,
         )
-        print(f"Email sent to {draft.recipient_email}; vendor quote received.")
+        sent = dispatch.get("status") in {"sent", "mock_sent"}
         return {
-            "message_thread": [draft],
-            "quotes": [quote],
-            "current_stage": WorkflowStage.NEGOTIATING,
+            "message_thread": [draft] if sent else [],
+            "current_stage": WorkflowStage.COMMUNICATING,
             "agent_logs": [
                 _agent_log(
                     "Communication",
-                    "send_vendor_email",
-                    f"Sent approved email and recorded quote {quote.quote_id}.",
+                    "send_vendor_email" if sent else "send_vendor_email_failed",
+                    (
+                        f"Email dispatch status: {dispatch['status']} to "
+                        f"{draft.recipient_email}."
+                        if sent
+                        else f"Email dispatch failed: {dispatch.get('error', 'unknown error')}."
+                    ),
                 )
             ],
         }
@@ -243,28 +157,29 @@ def route_after_parser(state: ProcurementState) -> str:
 
 
 def route_after_communication(state: ProcurementState) -> str:
+    if state["current_stage"] == WorkflowStage.NEGOTIATING:
+        return "negotiation"
     if (
-        state.get("purchase_order") is not None
-        and state["email_hitl_decision"] == HITLDecision.APPROVED
+        state["email_hitl_decision"] == HITLDecision.APPROVED
+        and state.get("purchase_order") is not None
     ):
         return "place_order"
+    if state["email_hitl_decision"] == HITLDecision.APPROVED:
+        return END
     return "send_email"
 
 
 def route_after_send_email(state: ProcurementState) -> str:
-    if state["email_hitl_decision"] == HITLDecision.REJECTED:
-        return "communication"
-
-    quotes = state["quotes"]
-    if quotes:
-        requisition = state["requisition"]
-        if requisition is None:
-            raise ValueError("Quote routing requires a parsed requisition.")
-        if (
-            quotes[-1].total_cost > requisition.budget_ceiling
-            and state["negotiation_round"] < state["max_negotiation_rounds"]
-        ):
-            return "negotiation"
+    if (
+        state.get("agent_logs")
+        and state["agent_logs"][-1].action == "send_vendor_email_failed"
+    ):
+        return END
+    if (
+        state["email_hitl_decision"] == HITLDecision.APPROVED
+        and state.get("purchase_order") is not None
+    ):
+        return "place_order"
     return "communication"
 
 
@@ -305,11 +220,7 @@ def build_procurement_graph(
     builder.add_node("request_missing_fields", request_missing_fields_node)
     builder.add_node("discovery", discovery_node, input_schema=DiscoveryInputState)
     builder.add_node("negotiation", negotiation_node, input_schema=NegotiationInputState)
-    builder.add_node(
-        "communication",
-        communication_node,
-        input_schema=CommunicationInputState,
-    )
+    builder.add_node("communication", communication_node, input_schema=CommunicationInputState)
     builder.add_node("send_email", send_email_node)
     builder.add_node("place_order", place_order_node)
 
@@ -339,6 +250,8 @@ def build_procurement_graph(
         {
             "send_email": "send_email",
             "place_order": "place_order",
+            "negotiation": "negotiation",
+            END: END,
         },
     )
     builder.add_conditional_edges(
@@ -346,7 +259,8 @@ def build_procurement_graph(
         route_after_send_email,
         {
             "communication": "communication",
-            "negotiation": "negotiation",
+            "place_order": "place_order",
+            END: END,
         },
     )
     builder.add_conditional_edges(

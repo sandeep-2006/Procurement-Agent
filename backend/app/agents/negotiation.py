@@ -376,6 +376,11 @@ def negotiation_node(
         "risk_assessments": [plan],
         "negotiation_history": [plan],
         "selected_vendor": decision["selected_vendor"],
+        "selected_quote": decision["selected_quote"],
+        "negotiation_action": action,
+        "negotiation_target_price": decision["target_price"],
+        "negotiation_talking_points": brief.talking_points,
+        "negotiation_recommended_tradeoffs": brief.recommended_tradeoffs,
         "current_stage": WorkflowStage.COMMUNICATING,
         "agent_logs": [
             AgentLog(
@@ -433,10 +438,8 @@ def route_after_negotiation(state: dict[str, Any]) -> str:
     if not assessments:
         raise ValueError("Negotiation routing requires a negotiation plan.")
     action = assessments[-1].counter_offer_terms.get("action")
-    if action in {"SEND_RFQ", "COUNTER_OFFER"}:
+    if action in {"SEND_RFQ", "COUNTER_OFFER", "ACCEPT_QUOTE"}:
         return "communication"
-    if action == "ACCEPT_QUOTE":
-        return "place_order"
     if action == "ESCALATE":
         return END
     raise ValueError(f"Unknown negotiation action: {action!r}")

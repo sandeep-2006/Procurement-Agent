@@ -113,8 +113,14 @@ class ProcurementState(TypedDict):
     macro_intel: list[str]
     risk_assessments: list[NegotiationPlan]
     selected_vendor: Optional[VendorCandidate]
+    selected_quote: Optional[Quote]
+    negotiation_action: Optional[str]
+    negotiation_target_price: Optional[float]
+    negotiation_talking_points: list[str]
+    negotiation_recommended_tradeoffs: list[str]
     draft_email: Optional[DraftMessage]
     purchase_order: Optional[PurchaseOrder]
+    raw_vendor_reply: Optional[str]
     current_stage: WorkflowStage
     negotiation_round: int
     max_negotiation_rounds: int
@@ -151,6 +157,16 @@ class NegotiationInputState(TypedDict):
 class CommunicationInputState(TypedDict):
     requisition: Optional[Requisition]
     selected_vendor: Optional[VendorCandidate]
+    selected_quote: Optional[Quote]
+    negotiation_action: Optional[str]
+    negotiation_target_price: Optional[float]
+    negotiation_talking_points: list[str]
+    negotiation_recommended_tradeoffs: list[str]
+    draft_email: Optional[DraftMessage]
+    purchase_order: Optional[PurchaseOrder]
+    raw_vendor_reply: Optional[str]
+    current_stage: WorkflowStage
+    negotiation_round: int
     message_thread: Annotated[list[DraftMessage], operator.add]
     email_hitl_decision: HITLDecision
     order_hitl_decision: HITLDecision
