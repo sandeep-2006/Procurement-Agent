@@ -12,6 +12,7 @@ from backend.app import graph as graph_module
 from backend.app.agents.parser import (
     ExtractedRequisition,
     get_parser_llm,
+    get_requisition_parser_llm,
     parser_node,
     validate_extracted_requisition,
 )
@@ -126,7 +127,42 @@ class ValidateExtractedRequisitionTests(unittest.TestCase):
             get_parser_llm()
 
         init_chat_model.assert_called_once_with(
-            "llama-3.3-70b-versatile",
+            "openai/gpt-oss-20b",
+            model_provider="groq",
+            temperature=0,
+        )
+
+    def test_requisition_parser_llm_defaults_to_groq(self) -> None:
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("backend.app.agents.parser.init_chat_model") as init_chat_model,
+        ):
+            get_requisition_parser_llm()
+
+        init_chat_model.assert_called_once_with(
+            "openai/gpt-oss-20b",
+            model_provider="groq",
+            temperature=0,
+        )
+
+    def test_requisition_parser_llm_uses_parser_specific_settings(self) -> None:
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "LLM_PROVIDER": "ollama",
+                    "LLM_MODEL": "qwen3.5:2b",
+                    "PARSER_LLM_PROVIDER": "groq",
+                    "PARSER_LLM_MODEL": "openai/gpt-oss-20b",
+                },
+                clear=True,
+            ),
+            patch("backend.app.agents.parser.init_chat_model") as init_chat_model,
+        ):
+            get_requisition_parser_llm()
+
+        init_chat_model.assert_called_once_with(
+            "openai/gpt-oss-20b",
             model_provider="groq",
             temperature=0,
         )
@@ -140,6 +176,18 @@ class ValidateExtractedRequisitionTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(ValueError, "groq or ollama"):
                     get_parser_llm()
+
+    def test_requisition_parser_llm_rejects_unsupported_provider(self) -> None:
+        with patch.dict(
+            os.environ,
+            {"PARSER_LLM_PROVIDER": "openai"},
+            clear=True,
+        ):
+            with self.assertRaisesRegex(
+                ValueError,
+                "PARSER_LLM_PROVIDER must be one of: groq or ollama",
+            ):
+                get_requisition_parser_llm()
 
 
 class ParserClarificationLoopTests(unittest.TestCase):
@@ -282,14 +330,14 @@ class ParserClarificationLoopTests(unittest.TestCase):
         )
 
 
-def _has_api_key_for_configured_provider() -> bool:
-    provider = os.getenv("LLM_PROVIDER", "groq").strip().lower()
+def _has_groq_api_key_for_parser() -> bool:
+    provider = os.getenv("PARSER_LLM_PROVIDER", "ollama").strip().lower()
     return provider == "groq" and bool(os.getenv("GROQ_API_KEY"))
 
 
 @unittest.skipUnless(
-    _has_api_key_for_configured_provider(),
-    "No API key is configured for the selected LLM provider.",
+    _has_groq_api_key_for_parser(),
+    "The parser Groq integration test requires PARSER_LLM_PROVIDER=groq and GROQ_API_KEY.",
 )
 class LiveParserTests(unittest.TestCase):
     def test_parser_node_extracts_from_messy_request(self) -> None:

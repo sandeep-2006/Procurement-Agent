@@ -61,6 +61,8 @@ def _has_llm_credentials() -> bool:
 
 
 def _format_quantity(quantity: float) -> str:
+    if quantity.is_integer():
+        return str(int(quantity))
     return str(quantity)
 
 
@@ -466,7 +468,11 @@ def communication_node(
     update: dict[str, Any] = {
         "draft_email": draft_message,
         "email_hitl_decision": HITLDecision.PENDING,
-        "current_stage": WorkflowStage.PENDING_EMAIL_APPROVAL,
+        "current_stage": (
+            WorkflowStage.PENDING_ORDER_APPROVAL
+            if action == "ACCEPT_QUOTE"
+            else WorkflowStage.PENDING_EMAIL_APPROVAL
+        ),
         "agent_logs": [
             AgentLog(
                 agent_name="Communication",

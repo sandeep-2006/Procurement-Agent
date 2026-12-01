@@ -23,17 +23,9 @@ class ExtractedRequisition(BaseModel):
     compliance_or_quality_reqs: list[str] = Field(default_factory=list)
 
 
-PARSER_SYSTEM_PROMPT = """You extract structured procurement requisition fields.
-Use ONLY information explicitly stated in the raw request or its human feedback
-clarifications. Never guess, infer, or invent a value. Return null for every
-unmentioned scalar field and an empty list when no compliance or quality
-requirements are explicitly stated.
+PARSER_SYSTEM_PROMPT = """Extract item, specifications, budget, currency, delivery deadline, and delivery location from the request or human feedback.
 
-Normalize values without changing their meaning: express budget amounts as
-numbers (for example, "$12k" as 12000.0), currency as a currency code (for
-example, "USD"), and quantities with their stated units. Return
-delivery_deadline only as an ISO date in YYYY-MM-DD format. Keep technical
-specifications faithful to the source text."""
+Use only explicitly stated information. Never guess or infer. Return `null` for missing fields. Normalize budget to a number, currency to an ISO code, and deadline to YYYY-MM-DD. Preserve specifications and location as stated. Return structured output matching the schema."""
 
 
 def _load_project_environment() -> None:
@@ -64,7 +56,7 @@ _load_project_environment()
 
 def get_parser_llm() -> BaseChatModel:
     provider = os.getenv("LLM_PROVIDER", "groq").strip().lower()
-    model = os.getenv("LLM_MODEL", "llama-3.3-70b-versatile").strip()
+    model = os.getenv("LLM_MODEL", "openai/gpt-oss-20b").strip()
     if provider not in {"groq", "ollama"}:
         raise ValueError(
             "LLM_PROVIDER must be one of: groq or ollama."
@@ -76,6 +68,7 @@ def get_parser_llm() -> BaseChatModel:
         model_provider=provider,
         temperature=0,
     )
+
 
 
 def validate_extracted_requisition(
@@ -153,7 +146,9 @@ def parser_node(
 ) -> dict[str, Any]:
     structured_extractor = extractor
     if structured_extractor is None:
-        parser_llm = llm if llm is not None else get_parser_llm()
+        parser_llm = (
+            llm if llm is not None else get_parser_llm()
+        )
         structured_extractor = parser_llm.with_structured_output(
             ExtractedRequisition
         )

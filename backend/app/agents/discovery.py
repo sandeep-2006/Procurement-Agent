@@ -130,7 +130,11 @@ def discovery_node(
     return {
         "vendor_candidates": ranked_candidates,
         "macro_intel": synthesis.macro_intel,
-        "current_stage": WorkflowStage.NEGOTIATING,
+        "current_stage": (
+            WorkflowStage.NEGOTIATING
+            if ranked_candidates
+            else WorkflowStage.PENDING_VENDOR_ADJUSTMENT
+        ),
         "agent_logs": [
             AgentLog(
                 agent_name="Discovery",
